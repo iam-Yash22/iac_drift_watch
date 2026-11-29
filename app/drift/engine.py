@@ -326,7 +326,7 @@ def compare_resources(
                 summary=(
                     "Known AWS default resource has no matching desired baseline."
                     if known_exception
-                    else "Resource has no matching desired baseline."
+                    else "Manually introduced resource: exists in AWS but has no Terraform baseline."
                 ),
                 is_known_exception=known_exception,
             )

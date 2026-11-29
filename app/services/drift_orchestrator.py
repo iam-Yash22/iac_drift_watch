@@ -22,6 +22,7 @@ import app.parsers.normalizer as normalizer
 import app.drift.engine as drift_engine
 import app.services.aws_client_factory as aws_client_factory
 import app.services.aws_resource_fetchers as aws_resource_fetchers
+import app.services.external_resource_alerts as ext_alerts
 import app.core.events as events
 import app.schemas.drift as drift_schemas
 import app.utils.exceptions as exceptions
@@ -65,8 +66,26 @@ def _drift_items(comparison: Any) -> List[Dict[str, Any]]:
     return []
 
 
-def _scan_result(comparison: Any, total_resources: int) -> Dict[str, Any]:
+def _scan_result(
+    comparison: Any,
+    total_resources: int,
+    external_items: list[dict] | None = None,
+) -> Dict[str, Any]:
     drifts = _drift_items(comparison)
+    if external_items:
+        resource_ids = {str(item.get("resource_id")) for item in drifts}
+        for item in external_items:
+            resource_id = str(item.get("resource_id"))
+            if resource_id in resource_ids:
+                continue
+            drifts.append({
+                **item,
+                "classification": "externally_introduced",
+                "severity": "critical",
+                "is_drifted": True,
+                "summary": "Externally introduced resource: exists in AWS but has no Terraform baseline.",
+            })
+            resource_ids.add(resource_id)
     severity_breakdown: Dict[str, int] = {}
     for item in drifts:
         severity = str(item.get("severity", "none"))
@@ -452,6 +471,31 @@ async def orchestrate_account_scan(account_id: str, trigger: str = "scheduled", 
         except Exception as exc:
             raise exceptions.ServiceError(f"Drift comparison failed: {exc}") from exc
 
+        all_items = _drift_items(comparison)
+        external_items = [i for i in all_items if ext_alerts.is_external_resource(i)]
+        matched_count = sum(1 for item in all_items if "resource" not in (item.get("diffs") or {}))
+        external_active = bool(
+            settings.external_resource_alerts_enabled
+            and tf_resources
+            and ext_alerts.baseline_is_credible(
+                all_items,
+                external_items,
+                max(0.0, min(1.0, settings.external_resource_min_match_ratio)),
+            )
+        )
+        if external_items and not external_active:
+            if not settings.external_resource_alerts_enabled:
+                reason = "disabled"
+            elif not tf_resources:
+                reason = "no_baseline"
+            else:
+                reason = "low_match_ratio"
+            logger.info(
+                "external resources ignored reason=%s matched=%d external=%d",
+                reason,
+                matched_count,
+                len(external_items),
+            )
         comparison = _filter_unmatched_live_resources(comparison)
 
         # Persist resources for the owning account in the database.
@@ -621,6 +665,30 @@ async def orchestrate_account_scan(account_id: str, trigger: str = "scheduled", 
             logger.error("alert creation failed", exc_info=True)
             raise exceptions.ServiceError("Failed to persist drift results") from exc
 
+        # Immediate warning for manually introduced resources (own cooldown; bypasses active-user gate)
+        try:
+            if external_active:
+                due = ext_alerts.select_due(db, int(resolved_account_id), external_items)
+                if due:
+                    from app.services.scheduled_drift_email import send_external_resource_warning  # lazy: avoids circular import
+                    warning_payload = [
+                        {
+                            **item,
+                            "account_id": resolved_account_id,
+                            "account_name": getattr(account, "name", "unknown"),
+                            "scan_id": scan.id if scan is not None else None,
+                        }
+                        for _, item in due
+                    ]
+                    await asyncio.to_thread(send_external_resource_warning, warning_payload)
+                    sent_at = datetime.now(timezone.utc)
+                    for row, _ in due:
+                        row.last_emailed_at = sent_at
+                    db.commit()
+        except Exception:
+            db.rollback()
+            logger.error("external resource warning failed", exc_info=True)
+
         # Publish event if drift detected
         try:
             drift_detected = False
@@ -638,7 +706,11 @@ async def orchestrate_account_scan(account_id: str, trigger: str = "scheduled", 
             pass
 
         if scan is not None:
-            scan.result = _scan_result(comparison, len(live_resources))
+            scan.result = _scan_result(
+                comparison,
+                len(live_resources),
+                external_items=external_items if external_active else None,
+            )
             scan.status = "completed"
             db.commit()
         return {"account_id": resolved_account_id, "comparison": comparison}

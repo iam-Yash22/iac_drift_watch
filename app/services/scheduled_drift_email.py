@@ -62,12 +62,30 @@ def _smtp_configuration() -> tuple[str, int, str, str, str, list[str]]:
     return host, port, user, password, sender, recipients
 
 
-def _send_drift_email(resources: list[dict[str, Any]]) -> None:
+def _send_message(subject: str, lines: list[str]) -> None:
     host, port, user, password, sender, recipients = _smtp_configuration()
     message = EmailMessage()
-    message["Subject"] = f"IaC DriftWatch: {len(resources)} drifted resource(s) detected"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = ", ".join(recipients)
+    message.set_content("\n".join(lines))
+
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context()) as smtp:
+            smtp.login(user, password)
+            refused = smtp.send_message(message)
+    else:
+        with smtplib.SMTP(host, port, timeout=30) as smtp:
+            smtp.ehlo()
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+            smtp.login(user, password)
+            refused = smtp.send_message(message)
+    if refused:
+        raise RuntimeError(f"SMTP refused recipients: {', '.join(refused)}")
+
+
+def _send_drift_email(resources: list[dict[str, Any]]) -> None:
     lines = ["DriftWatch detected the following drifted resources:", ""]
     for resource in resources:
         account_id = resource.get("account_id", "unknown")
@@ -90,21 +108,31 @@ def _send_drift_email(resources: list[dict[str, Any]]) -> None:
             lines.append(f"{base_url}/accounts/{account_id}/scans/{resource['scan_id']}")
         if resource.get("diffs"):
             lines.append(json.dumps(resource["diffs"], sort_keys=True))
-    message.set_content("\n".join(lines))
+    _send_message(
+        f"IaC DriftWatch: {len(resources)} drifted resource(s) detected",
+        lines,
+    )
 
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context()) as smtp:
-            smtp.login(user, password)
-            refused = smtp.send_message(message)
-    else:
-        with smtplib.SMTP(host, port, timeout=30) as smtp:
-            smtp.ehlo()
-            smtp.starttls(context=ssl.create_default_context())
-            smtp.ehlo()
-            smtp.login(user, password)
-            refused = smtp.send_message(message)
-    if refused:
-        raise RuntimeError(f"SMTP refused recipients: {', '.join(refused)}")
+
+def send_external_resource_warning(resources: list[dict[str, Any]]) -> None:
+    lines = [
+        "WARNING: resource(s) manually introduced outside Terraform were detected.",
+        "They have no matching Terraform baseline. Severity: CRITICAL.",
+        "",
+    ]
+    for r in resources:
+        lines.append(
+            f"- Account {r.get('account_name', 'unknown')} ({r.get('account_id')}); "
+            f"resource {r.get('resource_id')}; type {r.get('resource_type')}"
+        )
+        if r.get("scan_id") is not None:
+            lines.append(
+                f"  {settings.app_base_url.rstrip('/')}/accounts/{r['account_id']}/scans/{r['scan_id']}"
+            )
+    _send_message(
+        f"IaC DriftWatch WARNING: {len(resources)} manually introduced resource(s)",
+        lines,
+    )
 
 
 def _scan_accounts_and_email() -> None:

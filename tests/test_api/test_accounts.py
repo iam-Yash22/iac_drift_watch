@@ -15,6 +15,41 @@ from app.schemas.account import AccountCreate
 from moto import mock_aws
 
 
+def test_account_report_includes_external_drift_from_scan_result(db_session):
+    from app.api.v1.endpoints.accounts import account_report_snapshot
+
+    account = AwsAccount(
+        account_id="111122223333",
+        name="External resource report account",
+        role_arn="arn:aws:iam::111122223333:role/DriftWatch",
+        is_active=True,
+    )
+    db_session.add(account)
+    db_session.flush()
+    external_drift = {
+        "resource_id": "external-1",
+        "resource_type": "ec2_instance",
+        "is_drifted": True,
+        "severity": "critical",
+        "classification": "externally_introduced",
+        "summary": "Externally introduced resource: exists in AWS but has no Terraform baseline.",
+        "is_known_exception": False,
+    }
+    db_session.add(
+        Scan(
+            account_id=account.id,
+            status="completed",
+            result={"summary": {}, "drifts": [external_drift]},
+        )
+    )
+    db_session.commit()
+
+    report = account_report_snapshot(account=account, db=db_session)
+
+    assert report.drifted_resources == [external_drift]
+    assert report.severity_counts == {"critical": 1}
+
+
 @mock_aws
 def test_create_account_requires_authentication(client):
     with mock.patch("boto3.client") as mock_boto_client:

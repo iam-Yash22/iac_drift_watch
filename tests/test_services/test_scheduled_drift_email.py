@@ -123,6 +123,75 @@ def test_send_alert_email_uses_gmail_smtp(monkeypatch):
     assert '"desired": "bucket-1"' in body
 
 
+def test_external_resource_warning_sends_immediately_without_activity_gate(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USER", "alerts@example.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setenv("ALERT_TEST_RECIPIENT", "test-recipient@example.com")
+    monkeypatch.setattr(scheduled_drift_email.settings, "app_base_url", "http://localhost:5173")
+
+    smtp = MagicMock()
+    smtp.__enter__.return_value = smtp
+    smtp.__exit__.return_value = None
+    smtp.send_message.return_value = {}
+    monkeypatch.setattr(scheduled_drift_email.smtplib, "SMTP", Mock(return_value=smtp))
+    monkeypatch.setattr(scheduled_drift_email.ssl, "create_default_context", Mock())
+    active_user_check = Mock(return_value=True)
+    monkeypatch.setattr(scheduled_drift_email, "has_active_users", active_user_check)
+
+    scheduled_drift_email.send_external_resource_warning(
+        [{
+            "account_id": 1,
+            "account_name": "production",
+            "resource_id": "external-r1",
+            "resource_type": "ec2_instance",
+            "scan_id": 42,
+        }]
+    )
+
+    active_user_check.assert_not_called()
+    message = smtp.send_message.call_args.args[0]
+    assert "WARNING" in message["Subject"]
+    assert "manually introduced" in message["Subject"]
+    assert "external-r1" in message.get_content()
+    assert "WARNING: resource(s) manually introduced outside Terraform were detected." in message.get_content()
+
+
+def test_regular_drift_email_keeps_existing_subject_and_body(monkeypatch):
+    send_message = Mock()
+    monkeypatch.setattr(scheduled_drift_email, "_send_message", send_message)
+    monkeypatch.setattr(scheduled_drift_email.settings, "app_base_url", "http://localhost:5173")
+
+    scheduled_drift_email._send_drift_email(
+        [{
+            "account_id": 1,
+            "account_name": "production",
+            "resource_id": "bucket-1",
+            "resource_type": "s3_bucket",
+            "severity": "high",
+            "summary": "Public access changed",
+            "owner_name": "creator",
+            "scan_id": 42,
+            "diffs": {"tags.Name": {"desired": "bucket-1", "actual": None}},
+        }]
+    )
+
+    send_message.assert_called_once_with(
+        "IaC DriftWatch: 1 drifted resource(s) detected",
+        [
+            "DriftWatch detected the following drifted resources:",
+            "",
+            "- Account production (1); resource bucket-1; type s3_bucket; "
+            "severity high; Public access changed",
+            "Hi creator, drift was detected on account 1.",
+            "Account ID: 1",
+            "http://localhost:5173/accounts/1/scans/42",
+            '{"tags.Name": {"actual": null, "desired": "bucket-1"}}',
+        ],
+    )
+
+
 def test_scheduled_scan_continues_after_account_failure(monkeypatch):
     accounts = [
         SimpleNamespace(id=1, name="failed-account"),

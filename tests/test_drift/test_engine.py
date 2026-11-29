@@ -196,6 +196,9 @@ def test_unmatched_non_default_resource_remains_critical():
 
     assert result.severity == "critical"
     assert result.is_known_exception is False
+    assert result.summary == (
+        "Manually introduced resource: exists in AWS but has no Terraform baseline."
+    )
 
 
 def test_aws_service_role_path_is_visible_info_known_exception():

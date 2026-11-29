@@ -307,6 +307,16 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("DRIFT_EMAIL_INTERVAL_MINUTES"),
         description="Minimum interval between email notifications for the same account owner.",
     )
+    external_resource_alerts_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("EXTERNAL_RESOURCE_ALERTS_ENABLED"),
+        description="Enable warnings for manually introduced external resources.",
+    )
+    external_resource_min_match_ratio: float = Field(
+        default=0.5,
+        validation_alias=AliasChoices("EXTERNAL_RESOURCE_MIN_MATCH_RATIO"),
+        description="Minimum credible baseline match ratio for external resource warnings.",
+    )
 
     @property
     def gmail_address(self) -> str | None:

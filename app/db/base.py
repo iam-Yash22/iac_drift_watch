@@ -14,6 +14,7 @@ from app.models.resource import TrackedResource  # noqa: F401
 from app.models.user import User  # noqa: F401
 from app.models.scan import Scan  # noqa: F401
 from app.models.terraform_baseline import TerraformBaseline  # noqa: F401
+from app.models.external_resource_alert import ExternalResourceAlert  # noqa: F401
 
 __all__ = [
     "Base",
