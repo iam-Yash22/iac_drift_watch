@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import asyncio
 import json
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 import inspect
 
 from fastapi import BackgroundTasks
@@ -78,8 +78,21 @@ def _scan_result(
             resource_id = str(item.get("resource_id"))
             if resource_id in resource_ids:
                 continue
+            diffs = item.get("diffs")
+            resource_diff = diffs.get("resource") if isinstance(diffs, Mapping) else None
+            actual_payload = (
+                resource_diff.get("actual")
+                if isinstance(resource_diff, Mapping)
+                else None
+            )
             drifts.append({
                 **item,
+                "diffs": {
+                    "resource": {
+                        "desired": None,
+                        "actual": _minimal_external_actual(actual_payload),
+                    }
+                },
                 "classification": "externally_introduced",
                 "severity": "critical",
                 "is_drifted": True,
@@ -99,6 +112,29 @@ def _scan_result(
         "drifts": drifts,
         "scanned_at": datetime.now(timezone.utc).isoformat(),
     })
+
+
+def _minimal_external_actual(actual_payload: Any) -> Dict[str, Any]:
+    if not isinstance(actual_payload, Mapping):
+        return {}
+
+    fields = (
+        ("resource_id", "id"),
+        ("resource_type", "type"),
+        ("resource_name", "name"),
+        ("arn",),
+        ("region",),
+        ("tags",),
+    )
+    actual_keys = {str(key).casefold(): key for key in actual_payload}
+    minimal: Dict[str, Any] = {}
+    for aliases in fields:
+        for alias in aliases:
+            original_key = actual_keys.get(alias.casefold())
+            if original_key is not None:
+                minimal[original_key] = actual_payload[original_key]
+                break
+    return minimal
 
 
 def trigger_account_scan(
