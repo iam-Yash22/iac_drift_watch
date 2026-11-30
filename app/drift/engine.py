@@ -5,6 +5,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.core.logging_config import get_logger
 from app.core.config import KNOWN_AWS_DEFAULTS
+from app.drift.lambda_config import canonicalize_lambda_pair
 
 try:  # pragma: no cover - optional project-level dependency
     from app.drift.comparators import compare_values as _compare_values
@@ -317,12 +318,22 @@ def compare_resources(
                 getattr(actual, "tags", {}) or {},
             )
             known_exception = _is_known_aws_default(actual, str(actual_type or ""))
+            if actual_type == "lambda_function":
+                actual_payload = {
+                    "resource_type": str(actual_type or ""),
+                    "resource_name": str(actual_name or ""),
+                    "resource_id": str(actual_id or ""),
+                    "arn": str(getattr(actual, "arn", None) or ""),
+                    "tags": getattr(actual, "tags", {}) or {},
+                }
+            else:
+                actual_payload = getattr(actual, "to_dict", lambda: actual)()
             unmatched_result = DriftResult(
                 resource_id=str(actual_id or ""),
                 resource_type=str(actual_type or ""),
                 is_drifted=True,
                 severity=Severity.INFO if known_exception else Severity.CRITICAL,
-                diffs={"resource": {"desired": None, "actual": getattr(actual, "to_dict", lambda: actual)()}},
+                diffs={"resource": {"desired": None, "actual": actual_payload}},
                 summary=(
                     "Known AWS default resource has no matching desired baseline."
                     if known_exception
@@ -346,6 +357,11 @@ def compare_resources(
         actual_arn = getattr(actual, "arn", None)
         desired_attributes = getattr(match, "attributes", {}) or {}
         actual_attributes = getattr(actual, "attributes", {}) or {}
+        if actual_type == "lambda_function":
+            desired_attributes, actual_attributes = canonicalize_lambda_pair(
+                desired_attributes,
+                actual_attributes,
+            )
         shared_attributes = {
             key: desired_attributes[key]
             for key in desired_attributes.keys() & actual_attributes.keys()
@@ -415,14 +431,23 @@ def compare_resources(
             continue
         if resource_type not in eligible_missing_live_types:
             continue
-        desired_payload = {
-            "resource_id": str(resource_id or ""),
-            "resource_type": str(resource_type or ""),
-            "resource_name": str(getattr(item, "resource_name", None) or getattr(item, "name", None) or ""),
-            "arn": str(getattr(item, "arn", None) or ""),
-            "properties": getattr(item, "properties", None) or getattr(item, "attributes", {}) or {},
-            "tags": getattr(item, "tags", {}) or {},
-        }
+        if resource_type == "lambda_function":
+            desired_payload = {
+                "resource_id": str(resource_id or ""),
+                "resource_type": str(resource_type or ""),
+                "resource_name": str(getattr(item, "resource_name", None) or getattr(item, "name", None) or ""),
+                "arn": str(getattr(item, "arn", None) or ""),
+                "tags": getattr(item, "tags", {}) or {},
+            }
+        else:
+            desired_payload = {
+                "resource_id": str(resource_id or ""),
+                "resource_type": str(resource_type or ""),
+                "resource_name": str(getattr(item, "resource_name", None) or getattr(item, "name", None) or ""),
+                "arn": str(getattr(item, "arn", None) or ""),
+                "properties": getattr(item, "properties", None) or getattr(item, "attributes", {}) or {},
+                "tags": getattr(item, "tags", {}) or {},
+            }
         results.append(
             DriftResult(
                 resource_id=str(resource_id or ""),
