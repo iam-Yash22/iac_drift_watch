@@ -1,4 +1,4 @@
-"""In-process tracking for recently active authenticated users."""
+"""In-memory tracking for recently active authenticated users."""
 
 from __future__ import annotations
 
@@ -24,13 +24,15 @@ def _idle_ttl_seconds() -> float:
 
 
 def touch(user_id: Any) -> None:
+    """Mark a user as recently active."""
     if user_id is None:
         return
     with _lock:
         _last_seen[str(user_id)] = time.monotonic()
 
 
-def is_active(user_id: int) -> bool:
+def is_active(user_id: Any) -> bool:
+    """Return whether a user has been active within the configured TTL."""
     if user_id is None:
         return False
     now = time.monotonic()
@@ -46,6 +48,7 @@ def is_active(user_id: int) -> bool:
 
 
 def clear(user_id: Any) -> None:
+    """Remove a user from the active-presence map."""
     if user_id is None:
         return
     with _lock:
@@ -53,10 +56,11 @@ def clear(user_id: Any) -> None:
 
 
 def has_active_users() -> bool:
+    """Return whether any user has been active within the configured TTL."""
     now = time.monotonic()
-    ttl = _idle_ttl_seconds()
+    cutoff = now - _idle_ttl_seconds()
     with _lock:
-        expired = [user_id for user_id, last_seen in _last_seen.items() if now - last_seen >= ttl]
+        expired = [user_id for user_id, last_seen in _last_seen.items() if last_seen <= cutoff]
         for user_id in expired:
             del _last_seen[user_id]
         return bool(_last_seen)

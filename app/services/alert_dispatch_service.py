@@ -1,5 +1,6 @@
 from typing import Any, Dict, List, Optional
 import inspect
+import time
 
 from sqlalchemy.orm import Session
 
@@ -10,8 +11,16 @@ import app.alerts.slack_channel as slack_channel
 import app.alerts.sns_channel as sns_channel
 import app.alerts.webhook_channel as webhook_channel
 import app.core.events as events
+import app.core.config as config
+import app.models.account as account_model
 import app.schemas.alert as alert_schemas
 import app.utils.exceptions as exceptions
+from app.core.logging_config import get_logger
+from app.db.session import SessionLocal
+from app.presence import is_active
+
+logger = get_logger(__name__)
+_EMAIL_SEND_THROTTLE_BY_OWNER: Dict[int, float] = {}
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -159,8 +168,25 @@ async def _dispatch_to_channel(channel_module: Any, rule: Any, event_payload: Di
         fn = getattr(channel_module, name, None)
         if callable(fn):
             try:
+                if channel_module is email_channel:
+                    account_id = event_payload.get("account_id")
+                    owner_id = None
+                    if account_id is not None:
+                        with SessionLocal() as db:
+                            account = db.query(account_model.AwsAccount).filter(account_model.AwsAccount.id == account_id).one_or_none()
+                        owner_id = getattr(account, "owner_id", None)
+                        if owner_id is not None and is_active(owner_id):
+                            logger.info("email dispatch skipped account_id=%s owner_id=%s reason=owner_active", account_id, owner_id)
+                            return
+                        now = time.monotonic()
+                        last_sent = _EMAIL_SEND_THROTTLE_BY_OWNER.get(owner_id)
+                        if owner_id is not None and last_sent is not None and now - last_sent < config.settings.drift_email_interval_minutes * 60:
+                            logger.info("email dispatch skipped account_id=%s owner_id=%s reason=throttled", account_id, owner_id)
+                            return
                 res = fn(rule, event_payload)
-                await _maybe_await(res)
+                success = bool(await _maybe_await(res))
+                if channel_module is email_channel and owner_id is not None and success:
+                    _EMAIL_SEND_THROTTLE_BY_OWNER[owner_id] = time.monotonic()
             except Exception:
                 # swallow channel errors to avoid failing entire dispatch
                 pass
